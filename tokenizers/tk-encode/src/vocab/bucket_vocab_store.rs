@@ -622,3 +622,12 @@ mod tests {
         assert_eq!(vocab.id_to_token(0), Some("\u{fffd}\u{fffd}".to_string()));
     }
 }
+
+#[cfg(test)]
+mod empty_vocab_guard {
+    #[test]
+    fn empty_vocabulary_builds_an_empty_store() {
+        let s = super::BucketVocabStore::build(vec![]).unwrap();
+        assert_eq!(s.n, 0);
+    }
+}
