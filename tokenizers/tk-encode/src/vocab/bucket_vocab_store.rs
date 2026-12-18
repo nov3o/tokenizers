@@ -214,6 +214,11 @@ impl Default for BucketVocabStore {
 
 impl BucketVocabStore {
     pub fn build(tokens: Vec<(Vec<u8>, u32)>) -> Result<Self> {
+        // An empty vocabulary (e.g. a spec whose vocab training fills later) is a valid empty store;
+        // the build below would panic on `max().unwrap()` of no ids.
+        if tokens.is_empty() {
+            return Ok(Self::new());
+        }
         let n = tokens.len();
 
         let keys: Vec<u64> = tokens
