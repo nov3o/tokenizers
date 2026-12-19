@@ -60,8 +60,7 @@ fn position_jobs_whole(
         .iter()
         .map(|candidate| candidate.positions.len())
         .sum();
-    // 4 jobs per worker, so no worker waits long on the slowest job
-    let chunk = total.div_ceil(workers * 4).clamp(1, 1 << 26);
+    let chunk = total.div_ceil(workers).clamp(1, 1 << 26);
     let tail_budget = chunk.div_ceil(128).min(64);
     // Keep ordinary pairs intact and expose more ready jobs to the pool.
     // Small pairs share a job; large pairs retain the original maximum range.
