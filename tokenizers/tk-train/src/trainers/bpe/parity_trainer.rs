@@ -1002,16 +1002,9 @@ impl ParityBpeTrainer {
     /// When `total_symbols` is false this is simply `num_merges`. When it is
     /// true, `num_merges` is the TOTAL target vocabulary size, counting the
     /// special tokens, alphabet, affix-variant chars and merges together, so
-    /// the merge count is `target - base_symbols`, where `base_symbols` is the
-    /// number of symbols already placed (specials, alphabet, and any
-    /// prefix/suffix char variants created during tokenization). The final
-    /// vocabulary then equals the target.
-    ///
-    /// A previous version subtracted the count of distinct word-internal plus
-    /// word-final characters. With no end-of-word suffix each character is a
-    /// single token, so characters appearing in both positions were subtracted
-    /// twice and the special tokens were ignored, leaving the final vocabulary
-    /// short of the target.
+    /// the merge budget is `target.saturating_sub(base_symbols)`.
+    /// `base_symbols` counts already placed specials, alphabet and affix variants.
+    /// Available pairs and existing identities determine the final vocabulary size.
     fn resolve_merge_count(&self, base_symbols: usize) -> usize {
         if self.total_symbols {
             let merge_target = self.num_merges.saturating_sub(base_symbols);
@@ -1173,6 +1166,9 @@ impl ParityBpeTrainer {
         }
 
         self.validate_train_config(num_langs)?;
+        if self.engine_supported() {
+            return self.train_on_engine();
+        }
 
         let max_token_length: usize = self.max_token_length.unwrap_or(usize::MAX);
         let progress = self.setup_progress();
@@ -1463,6 +1459,76 @@ impl ParityBpeTrainer {
         Ok((vocab, merges, self.special_tokens.clone()))
     }
 
+    /// Whether the BPE engine serves this configuration: dev data, no ratio, no
+    /// affixes, length or alphabet limits, and no one-character special token
+    /// (which would become a word symbol). Other configurations train here.
+    fn engine_supported(&self) -> bool {
+        !self.dev_language_words.is_empty()
+            && self.ratio.is_none()
+            && self.continuing_subword_prefix.is_none()
+            && self.end_of_word_suffix.is_none()
+            && self.max_token_length.is_none()
+            && self.limit_alphabet.is_none()
+            && self
+                .special_tokens
+                .iter()
+                .all(|t| t.content.chars().count() != 1)
+    }
+
+    /// Train on the BPE engine (see `engine::parity`); same merges as the
+    /// implementation below, with the same vocabulary IDs.
+    fn train_on_engine(&self) -> Result<(Vocab, Merges, Vec<AddedToken>)> {
+        let mut word_to_id: AHashMap<CompactString, u32> = AHashMap::new();
+        let mut id_to_word: Vec<CompactString> = Vec::new();
+        self.add_special_tokens(&mut word_to_id, &mut id_to_word);
+        let mut all_words_refs: Vec<&AHashMap<CompactString, u64>> =
+            self.language_words.iter().collect();
+        all_words_refs.extend(self.dev_language_words.iter());
+        self.compute_alphabet(&all_words_refs, &mut word_to_id, &mut id_to_word);
+        let num_merges = self.resolve_merge_count(id_to_word.len());
+        let progress = self.setup_progress();
+        self.update_progress(&progress, num_merges, "Compute merges");
+        let run = super::engine::parity::ParityRun {
+            train: &self.language_words,
+            dev: &self.dev_language_words,
+            initial_alphabet: &self.initial_alphabet,
+            merges: num_merges,
+            min_frequency: self.min_frequency,
+            global_merges: self.global_merges,
+            window: match self.variant {
+                ParityVariant::Base => None,
+                ParityVariant::Window => Some((self.window_size, self.alpha)),
+            },
+        };
+        let pairs = super::engine::parity::train(&run, &mut || {
+            if let Some(p) = &progress {
+                p.inc(1);
+            }
+        })?;
+        self.finalize_progress(&progress, pairs.len());
+        if pairs.len() < num_merges {
+            warn!(
+                "Produced {} merges but {} were targeted; training terminated early due to language exhaustion",
+                pairs.len(),
+                num_merges
+            );
+        }
+        let mut merges: Merges = Vec::with_capacity(pairs.len());
+        for (a, b) in pairs {
+            let token = CompactString::from(format!("{a}{b}"));
+            if !word_to_id.contains_key(&token) {
+                word_to_id.insert(token.clone(), id_to_word.len() as u32);
+                id_to_word.push(token);
+            }
+            merges.push((a.to_string(), b.to_string()));
+        }
+        let vocab: Vocab = word_to_id
+            .into_iter()
+            .map(|(word, id)| (word.to_string(), id))
+            .collect();
+        Ok((vocab, merges, self.special_tokens.clone()))
+    }
+
     /// Apply a merge to one language's words, update pair counts.
     /// Returns (length_reduction, changed_pairs) for heap updates.
     #[allow(clippy::too_many_arguments)]
@@ -1542,6 +1608,58 @@ mod tests {
             .map(|(a, b)| format!("{a} {b}"))
             .collect();
         (vocab, merges)
+    }
+
+    #[test]
+    fn test_engine_matches_reference_implementation() {
+        // `limit_alphabet(usize::MAX)` keeps the alphabet but trains without the engine.
+        let words = |seed: u64, n: usize| -> AHashMap<CompactString, u64> {
+            let mut x = seed;
+            (0..n)
+                .map(|i| {
+                    x = x
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let len = 1 + (x >> 60) as usize;
+                    let w: String = (0..len)
+                        .map(|j| (b'a' + ((x >> (j * 3)) % 6) as u8) as char)
+                        .chain(if i % 7 == 0 { Some('é') } else { None })
+                        .collect();
+                    (CompactString::from(w), 1 + (x >> 40) % 50)
+                })
+                .collect()
+        };
+        for (variant, global) in [
+            (ParityVariant::Base, 0),
+            (ParityVariant::Window, 0),
+            (ParityVariant::Base, 5),
+        ] {
+            let build = |reference: bool| {
+                let mut b = ParityBpeTrainer::builder()
+                    .show_progress(false)
+                    .min_frequency(2)
+                    .num_merges(120)
+                    .global_merges(global)
+                    .variant(variant)
+                    .special_tokens(vec![AddedToken::from("<s>", true)]);
+                if reference {
+                    b = b.limit_alphabet(usize::MAX);
+                }
+                let mut t = b.build();
+                for l in 0..3 {
+                    t.feed_language(l, words(l as u64 + 1, 300));
+                    t.feed_dev_language(l, words(l as u64 + 11, 60));
+                }
+                t
+            };
+            let (engine, reference) = (build(false), build(true));
+            assert!(engine.engine_supported() && !reference.engine_supported());
+            assert_eq!(
+                train(&engine),
+                train(&reference),
+                "{variant:?} global={global}"
+            );
+        }
     }
 
     #[test]
