@@ -13,12 +13,21 @@
 //! [`BpeTrainer`] documents the BPE training entry points, execution policy, and
 //! input limits.
 
-pub mod added_token_serde;
+#[cfg(not(any(
+    feature = "bpe",
+    feature = "unigram",
+    feature = "wordpiece",
+    feature = "wordlevel"
+)))]
+compile_error!("tk-train needs at least one model feature: bpe, unigram, wordpiece or wordlevel");
+
+mod added_token_serde;
 mod progress;
 mod trainable;
 mod trainer;
-pub mod trainers;
+mod trainers;
 
+pub use progress::ProgressFormat;
 pub use trainable::{ModelWrapper, Trainable};
 pub use trainer::Trainer;
 pub use trainers::*;

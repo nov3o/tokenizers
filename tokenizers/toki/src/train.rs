@@ -7,7 +7,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::pretok;
-use tk_train::trainers::BpeTrainer;
+use tk_train::BpeTrainer;
 
 pub type Vocab = std::collections::HashMap<String, u32>;
 pub type Merges = Vec<(String, String)>;
@@ -211,7 +211,6 @@ fn byte_chars() -> [char; 256] {
 /// `before_train` runs between counting and training (the CLI hands freed memory back to the system there).
 pub fn train_file(corpus: &str, o: &Options, before_train: impl FnOnce()) -> Result<(Vocab, Merges, Stats), String> {
     let t_n = o.threads.max(1);
-    tk_encode::parallelism::set_num_threads(t_n);
     let block = o.block_kb.max(1) << 10;
     let kind = pretok::Kind::from_name(&o.pre_tokenizer).ok_or(format!("unknown pre-tokenizer {}", o.pre_tokenizer))?;
     let norm = crate::normalize::parse(&o.normalizer).map_err(|e| format!("normalizer: {e:?}"))?;
@@ -368,9 +367,11 @@ pub fn train_file(corpus: &str, o: &Options, before_train: impl FnOnce()) -> Res
     let feed_s = t0.elapsed().as_secs_f64();
     let t1 = std::time::Instant::now();
     // non-byte-level pre-tokenizers train with an [UNK] special token, as train_hf.py / train_ours.py
-    let specials = if byte_level { vec![] } else { vec![tk_encode::vocab::bucket_added_vocabulary::AddedToken::from("[UNK]", true)] };
+    let specials = if byte_level { vec![] } else { vec![tk_encode::vocab::AddedToken::from("[UNK]", true)] };
     let trainer = BpeTrainer::builder().vocab_size(o.vocab_size).min_frequency(o.min_frequency).special_tokens(specials).show_progress(false).build();
-    let (vocab, merges, _) = trainer.do_train_entries(wc).map_err(|e| e.to_string())?;
+    // the merge loop sizes its workers from the ambient Rayon pool
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(t_n).build().map_err(|e| e.to_string())?;
+    let (vocab, merges, _) = pool.install(|| trainer.do_train_entries(wc)).map_err(|e| e.to_string())?;
     let train_s = t1.elapsed().as_secs_f64();
     let vocab: Vocab = vocab.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     let merges: Merges = merges.into_iter().map(|(l, r)| (l.to_string(), r.to_string())).collect();

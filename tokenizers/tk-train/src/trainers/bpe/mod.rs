@@ -6,7 +6,7 @@ use word_counts::{WordCounts, WordCountsView};
 
 mod engine;
 #[cfg(feature = "parity-aware-bpe")]
-pub mod parity_trainer;
+pub(crate) mod parity_trainer;
 #[cfg(test)]
 mod reference;
 #[cfg(any(test, feature = "parity-aware-bpe"))]
@@ -19,18 +19,17 @@ use ahash::{AHashMap, AHashSet};
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
+use tk_encode::vocab::AddedToken;
 // The reference and optional parity trainer use `Word`; production training uses
 // the engine's fixed-coordinate corpus. Both representations are training-only.
 #[cfg(any(test, feature = "parity-aware-bpe"))]
 use word::{WithFirstLastIterator, Word};
 
+use crate::progress::ProgressFormat;
 use tk_encode::Result;
 #[cfg(any(test, feature = "parity-aware-bpe"))]
 use tk_encode::models::bpe::Pair;
-use tk_encode::models::bpe::{BpeConfig, Merges, PipelineBPE, Vocab};
-use tk_encode::parallelism::*;
-use tk_encode::utils::progress::ProgressFormat;
+use tk_encode::models::bpe::{BPE, BpeConfig, Merges, Vocab};
 
 struct Config {
     min_frequency: u64,
@@ -179,17 +178,20 @@ impl BpeTrainerBuilder {
 /// ```
 /// use tk_train::BpeTrainer;
 /// use tk_train::Trainer;
-/// use tk_encode::models::bpe::{PipelineBPE, BpeConfig};
+/// use tk_encode::models::bpe::{BPE, BpeConfig};
 ///
 /// let sequences = vec![ "Hello", "World" ];
 ///
 /// let mut trainer = BpeTrainer::default();
 /// trainer.feed(sequences.iter(), |s| Ok(vec![s.to_owned()]));
 ///
-/// // `PipelineBPE` has no empty state to train *into* -- it only exists once there is a
+/// // `BPE` has no empty state to train *into* -- it only exists once there is a
 /// // vocabulary and a merge list -- so take the parts and build it.
 /// let (vocab, merges, special_tokens) = trainer.train_vocab().unwrap();
-/// let model = PipelineBPE::from_config(BpeConfig { vocab, merges, ..BpeConfig::default() }).unwrap();
+/// let mut config = BpeConfig::default();
+/// config.vocab = vocab;
+/// config.merges = merges;
+/// let model = BPE::from_config(config).unwrap();
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Eq)]
@@ -331,24 +333,22 @@ impl BpeTrainer {
     /// [`BpeConfig`] describes how to *read* a model (unknown-token handling, dropout,
     /// caching) and is the reader's business, not the trainer's, so it stays at its default.
     fn model_options(&self) -> BpeConfig {
-        BpeConfig {
-            continuing_subword_prefix: self.continuing_subword_prefix.clone(),
-            end_of_word_suffix: self.end_of_word_suffix.clone(),
-            ..Default::default()
-        }
+        let mut config = BpeConfig::default();
+        config.continuing_subword_prefix = self.continuing_subword_prefix.clone();
+        config.end_of_word_suffix = self.end_of_word_suffix.clone();
+        config
     }
 
     /// Train weighted words and return vocabulary entries, ordered merges, and
     /// special tokens for registration by the caller.
     ///
-    /// These parts populate [`BpeConfig`] for [`PipelineBPE::from_config`]. The
+    /// These parts populate [`BpeConfig`] for [`BPE::from_config`]. The
     /// WordPiece trainer consumes the vocabulary without building BPE merge tables.
     /// The input map is borrowed and remains unchanged.
     ///
-    /// Training uses a dedicated Rayon pool sized by
-    /// [`tk_encode::parallelism::num_threads`], or one worker when parallelism is
-    /// disabled. [`Trainer::feed`] uses the ambient pool, including one installed
-    /// by the caller.
+    /// Training uses a dedicated Rayon pool sized by [`rayon::current_num_threads`]
+    /// (the ambient pool, including one installed by the caller). [`Trainer::feed`]
+    /// uses the ambient pool too.
     ///
     /// # Errors
     ///
@@ -380,11 +380,7 @@ impl BpeTrainer {
         &self,
         word_counts: WordCountsView<'_>,
     ) -> Result<(Vocab, Merges, Vec<AddedToken>)> {
-        let workers = if get_parallelism() {
-            num_threads().max(1)
-        } else {
-            1
-        };
+        let workers = rayon::current_num_threads().max(1);
         engine::train(
             self,
             word_counts,
@@ -396,17 +392,16 @@ impl BpeTrainer {
 }
 
 impl Trainer for BpeTrainer {
-    type Model = PipelineBPE;
+    type Model = BPE;
 
     /// Train the collected words and replace the model using the trainer's affixes.
     /// Return special tokens for registration by the caller.
-    fn train(&self, model: &mut PipelineBPE) -> Result<Vec<AddedToken>> {
+    fn train(&self, model: &mut BPE) -> Result<Vec<AddedToken>> {
         let (vocab, merges, special_tokens) = self.train_counts(self.words.view())?;
-        *model = PipelineBPE::from_config(BpeConfig {
-            vocab,
-            merges,
-            ..self.model_options()
-        })?;
+        let mut config = self.model_options();
+        config.vocab = vocab;
+        config.merges = merges;
+        *model = BPE::from_config(config)?;
         Ok(special_tokens)
     }
 
@@ -460,7 +455,7 @@ mod tests {
 
         // Vocab should contain all of the characters from the `word_counts` mapping
         // as well as three merges: 're', 'are', and 'is'.
-        let expected_vocab: AHashMap<String, u32> = [
+        let expected_vocab: super::Vocab = [
             ("-".into(), 0),
             ("2".into(), 1),
             ("B".into(), 2),
@@ -493,7 +488,7 @@ mod tests {
         assert_eq!(trained_vocab, expected_vocab);
 
         // `merges` is the pair of symbol *strings* per merge, highest priority first -- the on-disk
-        // form, and what `PipelineBPE::from_config` derives its ranks from. Position in
+        // form, and what `BPE::from_config` derives its ranks from. Position in
         // the list is the rank, so the order is part of what is being asserted.
         let expected_merges: Merges = vec![
             ("r".into(), "e".into()),  // 'r' + 'e'  -> 're'
@@ -572,7 +567,7 @@ mod tests {
             .build();
         let (trained_vocab, _merges, _special_tokens) =
             trainer.do_train(&long_word_counts).unwrap();
-        let expected_vocab: AHashMap<String, u32> = [
+        let expected_vocab: super::Vocab = [
             ("短", 12),
             ("n", 6),
             ("i", 5),

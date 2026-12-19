@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn bounded_domain_counts_resolved_affixes_aliases_and_observed_symbols() {
         use crate::trainers::bpe::BpeTrainer;
-        use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
+        use tk_encode::vocab::AddedToken;
         for (prefix, suffix, letters) in [
             (false, false, 256),
             (true, false, 128),
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn initial_id_bounds_preserve_full_ids_and_collector_admission() {
         use crate::trainers::bpe::BpeTrainer;
-        use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
+        use tk_encode::vocab::AddedToken;
         let words = [(CompactString::from("ab"), 1)].into_iter().collect();
         for reserved in [65_535, 65_536] {
             let trainer = BpeTrainer::builder()
@@ -634,7 +634,7 @@ mod tests {
     fn deferred_symbols_preserve_multiword_filtered_and_boundary_ranges() {
         use crate::trainers::bpe::{BpeTrainer, word_counts::WordCountsView};
         use std::collections::HashSet;
-        use tk_encode::vocab::bucket_added_vocabulary::AddedToken;
+        use tk_encode::vocab::AddedToken;
 
         let mut entries = vec![
             ("ab".to_owned(), 10_000),

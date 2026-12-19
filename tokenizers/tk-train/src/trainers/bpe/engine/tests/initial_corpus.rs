@@ -112,7 +112,7 @@ fn cost_rejected_high_ids_match_forced_bounded_weights_and_wave_append() {
     source().for_each_edge(12..14, |_, _| empty_wave_edges += 1);
     assert_eq!(empty_wave_edges, 0);
     let progress =
-        TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent).unwrap();
+        TrainingProgress::new(false, crate::progress::ProgressFormat::Silent).unwrap();
     for workers in [1, 4, 65] {
         let execution = execution::Execution::new(workers).unwrap();
         let arena = AllocationArena::new(workers, slots.len() - 1);
@@ -189,7 +189,7 @@ fn cost_rejected_high_ids_match_forced_bounded_weights_and_wave_append() {
 fn cost_rejected_overflow_fixture_checks_forced_bounded_and_generic() {
     use std::sync::atomic::AtomicU32;
     let progress =
-        TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent).unwrap();
+        TrainingProgress::new(false, crate::progress::ProgressFormat::Silent).unwrap();
     let execution = execution::Execution::new(1).unwrap();
     execution.pool.install(|| {
         let weights = storage::IntervalIndex::new(vec![1], vec![u64::MAX]);
@@ -261,7 +261,7 @@ fn no_edge_bounded_hints_are_cost_rejected_and_publish_empty_generic_output() {
     let execution = execution::Execution::new(4).unwrap();
     let arena = AllocationArena::new(4, 0);
     let progress =
-        TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent).unwrap();
+        TrainingProgress::new(false, crate::progress::ProgressFormat::Silent).unwrap();
     execution.pool.install(|| {
         for ids in [
             Vec::new(),
@@ -301,7 +301,7 @@ fn bounded_directory_preserves_order_across_parallel_spatial_producers() {
     let execution = execution::Execution::new(4).unwrap();
     let arena = AllocationArena::new(4, slots.len() - 1);
     let progress =
-        TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent).unwrap();
+        TrainingProgress::new(false, crate::progress::ProgressFormat::Silent).unwrap();
     execution.pool.install(|| {
         let source = BoundedInitialSource::new(
             corpus::InitialCorpus {
@@ -356,7 +356,7 @@ fn full_pair_keys_remain_distinct_in_initial_counting() {
         let execution = execution::Execution::new(workers).unwrap();
         let arena = AllocationArena::new(workers, 3);
         let progress =
-            TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent)
+            TrainingProgress::new(false, crate::progress::ProgressFormat::Silent)
                 .unwrap();
         execution.pool.install(|| {
             let initial = initial_pairs::InitialPairTable::build(
@@ -424,7 +424,7 @@ fn low_id_compact_records_match_forced_full_records_across_small_waves() {
     let execution = execution::Execution::new(workers).unwrap();
     let arena = AllocationArena::new(workers, slots.len() - 1);
     let progress =
-        TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent).unwrap();
+        TrainingProgress::new(false, crate::progress::ProgressFormat::Silent).unwrap();
     execution.pool.install(|| {
         let low_id_source = corpus::InitialCorpus {
             token_ids: &slots,
@@ -486,7 +486,7 @@ fn owner_directories_keep_duplicate_keys_stable_across_tiles() {
         let execution = execution::Execution::new(workers).unwrap();
         let arena = AllocationArena::new(workers, slots.len() - 1);
         let progress =
-            TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent)
+            TrainingProgress::new(false, crate::progress::ProgressFormat::Silent)
                 .unwrap();
         let initial = execution.pool.install(|| {
             initial_pairs::InitialPairTable::build(
@@ -577,7 +577,7 @@ fn initial_waves_preserve_crossing_edges_and_filter_complete_counts() {
         let execution = execution::Execution::new(workers).unwrap();
         let arena = AllocationArena::new(workers, 10);
         let progress =
-            TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent)
+            TrainingProgress::new(false, crate::progress::ProgressFormat::Silent)
                 .unwrap();
         execution.pool.install(|| {
             // Use the real wave algorithm with a small resource bound. The
@@ -820,7 +820,20 @@ fn cost_admitted_real_corpus_plan_preserves_full_training_trace() {
 
 #[test]
 fn small_byte_alphabet_training_preserves_trace_with_cost_rejected_plan() {
-    let alphabet = tk_encode::pre_tokenizers::byte_level::ByteLevel::alphabet();
+    // GPT-2's byte alphabet: printable bytes map to themselves, the others to 256 + n.
+    let alphabet: Vec<char> = {
+        let mut bytes: Vec<u32> = (33..127).chain(161..173).chain(174..256).collect();
+        let mut chars = bytes.clone();
+        let mut n = 0;
+        for b in 0..256u32 {
+            if !bytes.contains(&b) {
+                bytes.push(b);
+                chars.push(256 + n);
+                n += 1;
+            }
+        }
+        chars.into_iter().map(|c| char::from_u32(c).unwrap()).collect()
+    };
     let words = alphabet
         .into_iter()
         .enumerate()

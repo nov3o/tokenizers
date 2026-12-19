@@ -19,6 +19,7 @@ tk-serialize = { path = "../tk-serialize", features = ["normalizers", "unicode-s
 tk-convert = { path = "../tk-convert" }
 bitcannon = { path = "../bitcannon" }
 compact_str = "0.9"
+rayon = "1.12"
 libc = "0.2"
 mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1", features = ["extended"] }

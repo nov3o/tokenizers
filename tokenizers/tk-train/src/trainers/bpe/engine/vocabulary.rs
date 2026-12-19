@@ -356,7 +356,7 @@ mod tests {
             }
             let words = ahash::AHashMap::from_iter([(CompactString::from("aa"), 1_u64)]);
             let progress =
-                TrainingProgress::new(false, tk_encode::utils::progress::ProgressFormat::Silent)
+                TrainingProgress::new(false, crate::progress::ProgressFormat::Silent)
                     .unwrap();
             let work = progress.stage("Initial IDs", words.len());
             let ids = vocabulary

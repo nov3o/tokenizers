@@ -430,7 +430,7 @@ mod tests {
         }
     }
     use super::super::storage::AllocationArena;
-    use tk_encode::utils::progress::ProgressFormat;
+    use crate::progress::ProgressFormat;
 
     #[test]
     fn cohort_cohorts_keep_distinct_words_and_unequal_occurrence_spans() {

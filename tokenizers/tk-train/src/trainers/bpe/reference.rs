@@ -1,6 +1,7 @@
 //! Small-input reference retaining upstream queue and birth-cohort semantics.
 //! Observations expose merge choices without changing its queue or word updates.
 use super::*;
+use rayon::prelude::*;
 use dary_heap::OctonaryHeap;
 use std::cmp::Ordering;
 
@@ -97,7 +98,7 @@ impl BpeTrainer {
         counts: &[u64],
     ) -> (AHashMap<Pair, i32>, AHashMap<Pair, AHashSet<usize>>) {
         words
-            .maybe_par_iter()
+            .par_iter()
             .enumerate()
             .map(|(i, word)| {
                 let mut pair_counts = AHashMap::new();

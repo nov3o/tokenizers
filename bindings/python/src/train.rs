@@ -60,7 +60,7 @@ fn byte_chars() -> [char; 256] {
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<(tk_encode::pipeline::PreTokenizerScratch, Vec<tk_encode::pipeline::Span>)> =
+    static SCRATCH: std::cell::RefCell<(tk::pipeline::PreTokenizerScratch, Vec<tk::pipeline::Span>)> =
         std::cell::RefCell::new(Default::default());
 }
 
@@ -80,7 +80,7 @@ pub fn train_bpe_pr2501(
     byte_level: bool,
 ) -> PyResult<(HashMap<String, u32>, Vec<(String, String)>)> {
     use std::io::BufRead;
-    use tk_encode::pipeline::{normalize_all, PreTokenizer};
+    use tk::pipeline::{normalize_all, PreTokenize};
     use tk_train::Trainer;
     let e = |x: &dyn std::fmt::Display| PyValueError::new_err(x.to_string());
     let text = std::fs::read_to_string(&tokenizer_json).map_err(|x| e(&x))?;
@@ -92,12 +92,12 @@ pub fn train_bpe_pr2501(
         j["model"]["vocab"] = alpha.into();
         j["model"]["merges"] = serde_json::Value::Array(vec![]);
     }
-    let canonical = tk_convert::canonicalize_str(&j.to_string()).map_err(|x| e(&x))?;
-    let tk = tk_serialize::from_json(&canonical).map_err(|x| e(&x))?;
+    let canonical = tk::canonicalize_str(&j.to_string()).map_err(|x| e(&x))?;
+    let tk = tk::from_json(&canonical).map_err(|x| e(&x))?;
     let file = std::fs::File::open(&path).map_err(|x| e(&x))?;
     py.detach(|| {
         let (norms, pre, map) = (tk.get_normalizers(), tk.get_pre_tokenizer(), byte_chars());
-        let mut trainer = tk_train::trainers::BpeTrainer::builder().vocab_size(vocab_size).show_progress(false).build();
+        let mut trainer = tk_train::BpeTrainer::builder().vocab_size(vocab_size).show_progress(false).build();
         let mut reader = std::io::BufReader::with_capacity(1 << 20, file);
         let lines = std::iter::from_fn(move || {
             let mut l = Vec::new();
@@ -105,7 +105,7 @@ pub fn train_bpe_pr2501(
         });
         trainer
             .feed(lines, |s: &str| {
-                let text = normalize_all(norms, s, 0)?;
+                let text = normalize_all(norms, s)?;
                 SCRATCH.with(|c| {
                     let (scratch, spans) = &mut *c.borrow_mut();
                     spans.clear();

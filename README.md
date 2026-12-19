@@ -27,8 +27,11 @@ import tokenizers
 vocab, merges = tokenizers.train_bpe("corpus.txt", vocab_size=131072, pre_tokenizer="bytelevel", threads=8)
 
 # encode: the upstream API; one long text is now split across all threads
-tok = tokenizers.Tokenizer.from_file("tokenizer.json")
+tok = tokenizers.Tokenizer.from_file("tokenizer.json").compile()
 ids = tok.encode(open("big.txt").read()).ids
+# or stream a file without loading it into Python, one uint32 DLPack array per piece
+for piece in tok.encode_file("big.txt"):
+    ...
 ```
 
 `train_bpe` gives the same vocab and merges as HF's `BpeTrainer` fed the file line by line. Pre-tokenizers:

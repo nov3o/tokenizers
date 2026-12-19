@@ -3,7 +3,8 @@ use super::word_counts::WordCounts;
 use ahash::{AHashMap, RandomState};
 use compact_str::CompactString;
 use std::collections::hash_map::Entry;
-use tk_encode::{Result, parallelism::*};
+use rayon::prelude::*;
+use tk_encode::Result;
 
 type CountMap = AHashMap<CompactString, u64>;
 type SharedCounts = scc::HashMap<CompactString, u64, RandomState>;
@@ -80,11 +81,7 @@ where
 {
     let hash = RandomState::default();
     let new_counts = || Ok(CountMap::with_hasher(hash.clone()));
-    let parallel_workers = if get_parallelism() {
-        current_num_threads()
-    } else {
-        1
-    };
+    let parallel_workers = rayon::current_num_threads();
     if parallel_workers == 1 {
         // A single worker needs neither shared updates nor a final copy. Keep
         // its map, using the same callback/error handling as the parallel path.
@@ -106,7 +103,7 @@ where
     // one batch whose callbacks all run serially on the same worker. Source
     // exhaustion naturally caps these singletons at the available input count.
     let results: Vec<Result<CountMap>> = batches(iterator, parallel_workers)
-        .maybe_par_bridge()
+        .par_bridge()
         .flat_map_iter(std::iter::IntoIterator::into_iter)
         .fold(new_counts, |counts, sequence| {
             accumulate(counts, sequence, process, |counts, word| {
@@ -116,7 +113,7 @@ where
         .collect();
     let locals: Vec<_> = results.into_iter().collect::<Result<Vec<_>>>()?;
     locals
-        .into_maybe_par_iter()
+        .into_par_iter()
         .for_each(|mut local| flush(&mut local, &shared));
     // Training only traverses counts, so consume keys into an unordered vector
     // instead of paying to allocate and rehash another dictionary. Training

@@ -24,7 +24,7 @@ use storage::AllocationArena;
 use tk_encode::{
     Result,
     models::bpe::{Merges, Vocab},
-    vocab::bucket_added_vocabulary::AddedToken,
+    vocab::AddedToken,
 };
 const WORD_SEPARATOR_ID: u32 = u32::MAX;
 #[derive(Clone, Copy, PartialEq, Eq)]

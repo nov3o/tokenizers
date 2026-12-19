@@ -5,12 +5,12 @@ use super::*;
 fn public_feed_train_and_model_reload_preserve_affixes() {
     use crate::Trainer;
     use tk_encode::{
-        models::bpe::{BpeConfig, PipelineBPE},
+        models::bpe::{BpeConfig, BPE},
         pipeline::{
-            EncodeOptions, PipelineModel, PipelinePostProcessor, PipelinePreTokenizer,
-            PipelineTokenizer,
+            EncodeOptions, Model, PostProcessor, PreTokenizer,
+            Tokenizer,
         },
-        vocab::bucket_added_vocabulary::AddedVocabulary,
+        vocab::AddedVocabulary,
     };
     let special = vec![AddedToken::from("[UNK]", true)];
     let mut trainer = BpeTrainer::builder()
@@ -27,11 +27,9 @@ fn public_feed_train_and_model_reload_preserve_affixes() {
         })
         .unwrap();
     assert_eq!(trainer.get_word_count(), 2);
-    let mut model = PipelineBPE::from_config(BpeConfig {
-        vocab: [("[old]".into(), 0)].into_iter().collect(),
-        ..Default::default()
-    })
-    .unwrap();
+    let mut config = BpeConfig::default();
+    config.vocab = [("[old]".into(), 0)].into_iter().collect();
+    let mut model = BPE::from_config(config).unwrap();
     assert_eq!(trainer.train(&mut model).unwrap(), special);
     let config = model.to_config().unwrap();
     assert_eq!(config.continuing_subword_prefix.as_deref(), Some("##"));
@@ -41,12 +39,13 @@ fn public_feed_train_and_model_reload_preserve_affixes() {
         ("a测", vec![config.vocab["a"], config.vocab["##测</w>"]]),
         ("ab测", vec![config.vocab["ab测</w>"]]),
     ];
-    let tokenizer = PipelineTokenizer::from_parts(
+    let tokenizer = Tokenizer::from_parts(
         AddedVocabulary::new(),
         vec![],
-        PipelinePreTokenizer::None,
-        PipelineModel::BPE(model),
-        PipelinePostProcessor::default(),
+        None,
+        PreTokenizer::None,
+        Model::BPE(model),
+        PostProcessor::default(),
         None,
         Default::default(),
         None,
@@ -66,9 +65,7 @@ fn public_feed_train_and_model_reload_preserve_affixes() {
             assert_eq!(
                 encoded[0]
                     .ids()
-                    .iter()
-                    .map(|token| token.id())
-                    .collect::<Vec<_>>(),
+                    .to_vec(),
                 *expected,
                 "{input}"
             );
@@ -129,22 +126,16 @@ fn public_thread_policy_in_isolated_processes() {
     use std::sync::atomic::Ordering;
     const CHILD: &str = "BPE_THREAD_POLICY_TEST_CHILD";
     if let Ok(setting) = std::env::var(CHILD) {
-        let fields: Vec<_> = setting.split(':').collect();
-        let [parallel, workers, ambient] = fields.as_slice() else {
-            panic!("expected parallel:training-workers:ambient-workers");
-        };
-        let workers = workers.parse().unwrap();
-        let ambient = ambient.parse().unwrap();
-        let parallel = *parallel == "true";
-        tk_encode::parallelism::set_num_threads(workers);
-        tk_encode::parallelism::set_parallelism(parallel);
-        execution::EXPECTED_WORKERS.store(if parallel { workers } else { 1 }, Ordering::Relaxed);
+        // Training and feed both run on the ambient Rayon pool, which the child installs.
+        let ambient: usize = setting.parse().expect("expected the ambient pool size");
+        let parallel = true;
+        execution::EXPECTED_WORKERS.store(ambient, Ordering::Relaxed);
         rayon::ThreadPoolBuilder::new()
             .num_threads(ambient)
             .build()
             .unwrap()
             .install(|| {
-                check_feed_nonfused_none_boundaries(workers, parallel);
+                check_feed_nonfused_none_boundaries(ambient);
                 check_feed_flush_boundaries(ambient, parallel);
                 public_feed_train_and_model_reload_preserve_affixes();
                 feed_preserves_flat_counts_and_trainer_equality();
@@ -170,15 +161,7 @@ fn public_thread_policy_in_isolated_processes() {
             });
         return;
     }
-    for setting in [
-        "false:4:4",
-        "true:1:1",
-        "true:2:2",
-        "true:4:4",
-        "true:4:2",
-        "true:4:16",
-        "false:4:2",
-    ] {
+    for setting in ["1", "2", "4", "16"] {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -231,8 +214,7 @@ fn zero_merge_paths_preserve_count_overflow_and_signed_policy_checks() {
 fn public_json_progress_preserves_upstream_fields() {
     const CHILD: &str = "BPE_JSON_PROGRESS_TEST_CHILD";
     if let Ok(setting) = std::env::var(CHILD) {
-        use tk_encode::utils::progress::ProgressFormat;
-        tk_encode::parallelism::set_num_threads(1);
+        use crate::progress::ProgressFormat;
         let trainer = BpeTrainer::builder()
             .show_progress(setting == "json:bar")
             .progress_format(if setting.starts_with("json") {
@@ -433,13 +415,12 @@ fn nonfused_inputs_resuming_after_none(before_none: usize) -> impl Iterator<Item
     })
 }
 
-fn check_feed_nonfused_none_boundaries(workers: usize, parallel: bool) {
+fn check_feed_nonfused_none_boundaries(workers: usize) {
     use crate::Trainer;
     use crate::trainers::bpe::word_counts::WordCounts;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    assert_eq!(tk_encode::parallelism::num_threads(), workers);
-    assert_eq!(tk_encode::parallelism::get_parallelism(), parallel);
+    assert_eq!(rayon::current_num_threads(), workers);
     for before_none in [31, 32, 33] {
         let callbacks = AtomicUsize::new(0);
         let mut trainer = BpeTrainer::builder().show_progress(false).build();
@@ -507,7 +488,6 @@ fn check_feed_flush_boundaries(pool_workers: usize, parallel: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const INPUTS_PER_BATCH: usize = 32;
 
-    assert_eq!(tk_encode::parallelism::get_parallelism(), parallel);
     assert_eq!(rayon::current_num_threads(), pool_workers);
     let coordinated = parallel && pool_workers > 1;
     for unique in [2047, 2048, 2049] {

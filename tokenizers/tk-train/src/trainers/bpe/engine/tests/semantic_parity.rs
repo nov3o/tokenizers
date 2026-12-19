@@ -104,7 +104,7 @@ fn pruning_waits_for_all_birth_producers_and_alphabet_filtering() {
         vocab,
         [("a".into(), 0), ("b".into(), 1), ("测".into(), 2)]
             .into_iter()
-            .collect::<AHashMap<_, _>>()
+            .collect::<tk_encode::models::bpe::Vocab>()
     );
     assert!(merges.is_empty());
 }
