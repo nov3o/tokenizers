@@ -18,6 +18,10 @@ mod stream;
 mod tokenizer;
 mod type_hints;
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 #[pyo3::pymodule]

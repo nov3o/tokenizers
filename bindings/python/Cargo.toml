@@ -40,6 +40,12 @@ tk = { package = "tokenizers", path = "../../tokenizers", default-features = fal
 pastey = "0.2.3"
 # DLPack capsules for `torch.tensor`. 0.9.1 and later need pyo3 0.30.
 dlpark = { version = "=0.9.0", features = ["pyo3"] }
+# Optional global allocator: faster parallel training than glibc malloc.
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+default = []
+mimalloc = ["dep:mimalloc"]
 
 [build-dependencies]
 pyo3-build-config = "=0.29"
